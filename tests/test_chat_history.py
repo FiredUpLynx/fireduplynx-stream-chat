@@ -10,7 +10,8 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QLabel
 
 from chat_history import (
-    ChatHistory, DEFAULT_HISTORY_HOTKEY, GlobalHotkey, HISTORY_LIMIT, HistoryDialog, parse_hotkey,
+    ChatHistory, DEFAULT_HISTORY_HOTKEY, DEFAULT_LAYOUT_HOTKEY, DEFAULT_MARKER_HOTKEY,
+    GlobalHotkeys, HISTORY_LIMIT, HistoryDialog, parse_hotkey,
 )
 
 
@@ -87,33 +88,102 @@ class HistoryTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 parse_hotkey(invalid)
 
-    def test_shortcut_collision_and_delivery(self):
-        shortcut = GlobalHotkey()
-        shortcut._api = Mock()
-        shortcut._api.RegisterHotKey.side_effect = [True, False, True]
-        delivered = []
-        shortcut.activated.connect(lambda: delivered.append(True))
-        try:
-            self.assertTrue(shortcut.set_shortcut(DEFAULT_HISTORY_HOTKEY))
-            active = shortcut._active_id
-            self.assertFalse(shortcut.set_shortcut('Ctrl+F8'))
-            self.assertTrue(shortcut.last_error)
-            self.assertEqual(shortcut._active_id, active)
-            shortcut._api.UnregisterHotKey.assert_not_called()
-            self.assertTrue(shortcut.set_shortcut(DEFAULT_HISTORY_HOTKEY))
-            self.assertEqual(shortcut._api.RegisterHotKey.call_count, 2)
-            message = wintypes.MSG()
-            message.message = 0x0312
-            message.wParam = active
-            self.assertEqual(shortcut._filter.nativeEventFilter(
-                b'windows_dispatcher_MSG', ctypes.addressof(message)), (True, 0))
-            self.assertEqual(delivered, [True])
-            self.assertTrue(shortcut.set_shortcut('Alt+2'))
-            shortcut._api.UnregisterHotKey.assert_called_once_with(None, active)
-            self.assertTrue(shortcut.set_shortcut(''))
-            self.assertEqual(shortcut._active_id, 0)
-        finally:
-            shortcut.close()
+class HotkeyTests(unittest.TestCase):
+    defaults = (DEFAULT_HISTORY_HOTKEY, DEFAULT_LAYOUT_HOTKEY, DEFAULT_MARKER_HOTKEY)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.keys = GlobalHotkeys()
+        self.addCleanup(self.keys.close)
+        self.keys._api = Mock()
+        self.keys._api.RegisterHotKey.return_value = True
+        self.delivered = []
+        self.keys.activated.connect(self.delivered.append)
+
+    def deliver(self, identifier, hwnd=None, event=0x0312):
+        message = wintypes.MSG()
+        message.hWnd = hwnd
+        message.message = event
+        message.wParam = identifier
+        return self.keys._filter.nativeEventFilter(b'windows_dispatcher_MSG', ctypes.addressof(message))[0]
+
+    def test_three_shortcuts_swap_without_reregistering_and_disable(self):
+        self.assertEqual(self.keys.start(*self.defaults), '')
+        api = self.keys._api
+        ids = []
+        for call in api.RegisterHotKey.call_args_list:
+            hwnd, identifier, modifiers, _key = call.args
+            self.assertIsNone(hwnd)
+            self.assertTrue(modifiers & 0x4000)  # MOD_NOREPEAT
+            ids.append(identifier)
+        self.assertEqual(len(set(ids)), 3)
+        self.assertTrue(all(self.deliver(identifier) for identifier in ids))
+        self.assertEqual(self.delivered, ['history', 'layout', 'marker'])
+        self.assertFalse(self.deliver(ids[0], hwnd=1))
+        self.assertFalse(self.deliver(ids[0], event=0x0100))
+        self.assertFalse(self.deliver(0))
+        first, second, third = self.defaults
+        self.assertEqual(self.keys.set_shortcuts(third, first, second), '')
+        self.assertEqual(api.RegisterHotKey.call_count, 3)
+        api.UnregisterHotKey.assert_not_called()
+        for identifier in ids:
+            self.assertTrue(self.deliver(identifier))
+        self.assertEqual(self.delivered[-3:], ['layout', 'marker', 'history'])
+        self.assertEqual(self.keys.set_shortcuts(third, '', second), '')
+        self.assertFalse(self.deliver(ids[0]))
+        api.UnregisterHotKey.assert_called_once_with(None, ids[0])
+        self.keys.close()
+        self.assertEqual(api.UnregisterHotKey.call_count, 3)
+        self.assertFalse(self.deliver(ids[2]))
+
+    def test_failed_batch_rolls_back_staged_keys_preserving_originals(self):
+        self.assertEqual(self.keys.start(*self.defaults), '')
+        api = self.keys._api
+        original = [call.args[1] for call in api.RegisterHotKey.call_args_list]
+        api.RegisterHotKey.side_effect = [True, False]
+        error = self.keys.set_shortcuts('Alt+1', 'Alt+2', '')
+        self.assertIn('Lobby/Ingame', error)
+        self.assertIn('Alt+2', error)
+        staged = api.RegisterHotKey.call_args_list[-2].args[1]
+        api.UnregisterHotKey.assert_called_once_with(None, staged)
+        self.assertFalse(self.deliver(staged))
+        self.assertTrue(all(self.deliver(identifier) for identifier in original))
+        self.assertEqual(self.delivered, ['history', 'layout', 'marker'])
+        self.assertEqual(self.keys.set_shortcuts(*self.defaults), '')
+        self.assertEqual(api.RegisterHotKey.call_count, 5)
+
+    def test_duplicate_and_invalid_bindings_keep_working_keys(self):
+        self.assertEqual(self.keys.start(*self.defaults), '')
+        self.assertIn('different shortcut', self.keys.set_shortcuts('ctrl+alt+h', 'Alt+Ctrl+H', ''))
+        self.assertIn('Clip marker', self.keys.set_shortcuts(self.defaults[0], self.defaults[1], 'F12'))
+        self.assertEqual(self.keys._api.RegisterHotKey.call_count, 3)
+        self.keys._api.UnregisterHotKey.assert_not_called()
+
+    def test_startup_failure_only_disables_occupied_key_and_can_retry(self):
+        api = self.keys._api
+        api.RegisterHotKey.side_effect = [True, False, True, True]
+        self.assertIn('Lobby/Ingame', self.keys.start(*self.defaults))
+        ids = [call.args[1] for call in api.RegisterHotKey.call_args_list]
+        self.assertTrue(self.deliver(ids[0]))
+        self.assertFalse(self.deliver(ids[1]))
+        self.assertTrue(self.deliver(ids[2]))
+        self.assertEqual(self.delivered, ['history', 'marker'])
+        self.assertEqual(self.keys.set_shortcuts(*self.defaults), '')
+        self.assertTrue(self.deliver(api.RegisterHotKey.call_args_list[-1].args[1]))
+        self.assertEqual(self.delivered[-1], 'layout')
+
+    def test_two_active_managers_use_distinct_ids(self):
+        second = GlobalHotkeys()
+        self.addCleanup(second.close)
+        second._api = self.keys._api
+        self.assertEqual(self.keys.start(*self.defaults), '')
+        self.assertEqual(second.start('Alt+1', 'Alt+2', 'Alt+3'), '')
+        ids = [call.args[1] for call in self.keys._api.RegisterHotKey.call_args_list]
+        self.assertEqual(len(set(ids)), 6)
+        self.assertFalse(self.deliver(ids[-1]))
 
 
 if __name__ == '__main__':

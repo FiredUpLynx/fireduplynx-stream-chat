@@ -5,6 +5,9 @@ from collections import deque
 import random
 import re
 import ssl
+import time
+
+from activity_details import ActivityText
 
 from TikTokLive import TikTokLiveClient
 from TikTokLive.client.errors import UserNotFoundError, UserOfflineError
@@ -107,18 +110,20 @@ def tiktok_viewer(user):
     return (user.nickname or user.display_id or "A viewer") if user else "A viewer"
 
 
-def bind_tiktok_activity(client, channel, activity):
+def bind_tiktok_activity(client, channel, activity, recap_activity=None):
     """Display public room events without inferring revenue from in-app items."""
     seen = deque(maxlen=512)
     pending_likes = 0
     like_timer = None
 
+    def identity(event, group=None):
+        identifier = group or getattr(event.common, "msg_id", 0)
+        return f"{type(event).__name__}:{identifier}" if identifier else ""
+
     def already_seen(event, group=None):
-        message_id = getattr(event.common, "msg_id", 0)
-        identifier = group or message_id
-        if not identifier:
+        key = identity(event, group)
+        if not key:
             return False
-        key = (type(event).__name__, identifier)
         if key in seen:
             return True
         seen.append(key)
@@ -133,34 +138,46 @@ def bind_tiktok_activity(client, channel, activity):
             return
         item = getattr(event.gift, "name", "") or "gift"
         count = max(1, event.repeat_count)
-        activity("TikTok", "Gift", f"{tiktok_viewer(event.user)} sent {item} ×{count}")
+        viewer = tiktok_viewer(event.user)
+        activity("TikTok", "Gift", ActivityText(f"{viewer} sent {item} ×{count}", viewer, count, item,
+                                               event_id=identity(event, event.order_id)))
 
     @client.on(FollowEvent)
     def follow(event):
         if not already_seen(event):
-            activity("TikTok", "Follow", f"{tiktok_viewer(event.user)} followed")
+            viewer = tiktok_viewer(event.user)
+            activity("TikTok", "Follow", ActivityText(f"{viewer} followed", viewer, event_id=identity(event)))
 
     @client.on(ShareEvent)
     def share(event):
         if not already_seen(event):
-            activity("TikTok", "Share", f"{tiktok_viewer(event.user)} shared the LIVE")
+            viewer = tiktok_viewer(event.user)
+            activity("TikTok", "Share", ActivityText(f"{viewer} shared the LIVE", viewer, event_id=identity(event)))
 
     @client.on(SubNotifyEvent)
     def subscription(event):
         if event.message_type.name == "SUB_SUCCESS" and not already_seen(event):
-            activity("TikTok", "Subscription", f"{tiktok_viewer(event.user)} subscribed")
+            viewer = tiktok_viewer(event.user)
+            activity("TikTok", "Subscription", ActivityText(f"{viewer} subscribed", viewer, event_id=identity(event)))
 
     def flush_likes():
         nonlocal like_timer, pending_likes
         like_timer = None
         if pending_likes:
-            activity("TikTok", "Likes", f"{pending_likes:,} new {'like' if pending_likes == 1 else 'likes'}")
+            message = f"{pending_likes:,} new {'like' if pending_likes == 1 else 'likes'}"
+            activity("TikTok", "Likes", ActivityText(message, quantity=pending_likes))
             pending_likes = 0
 
     @client.on(LikeEvent)
     def like(event):
         nonlocal like_timer, pending_likes
         if event.count > 0 and not already_seen(event):
+            if recap_activity:
+                user = getattr(event, 'user', None)
+                viewer = getattr(user, 'nickname', '') or getattr(user, 'display_id', '') or ''
+                recap_activity('TikTok', 'Likes', ActivityText(
+                    f'{event.count:,} likes', viewer, event.count, event_id=identity(event),
+                    occurred_at=time.time()))
             pending_likes += event.count
             if like_timer is None:
                 like_timer = asyncio.get_running_loop().call_later(30, flush_likes)
@@ -181,9 +198,9 @@ def bind_tiktok_activity(client, channel, activity):
     return discard_pending_likes
 
 
-async def tiktok_loop(channel, status, message, activity=None):
+async def tiktok_loop(channel, status, message, activity=None, recap_activity=None):
     client = TikTokLiveClient(unique_id=channel)
-    discard_pending_likes = bind_tiktok_activity(client, channel, activity) if activity else None
+    discard_pending_likes = bind_tiktok_activity(client, channel, activity, recap_activity) if activity else None
 
     @client.on(ConnectEvent)
     def on_connect(_event):
@@ -222,7 +239,8 @@ async def tiktok_loop(channel, status, message, activity=None):
 
 
 async def collect_feeds(twitch_name, tiktok_name, on_status, on_message, on_activity=None,
-                        on_viewers=None, *, local_activity=False, on_moderate=None, account_store=None):
+                        on_viewers=None, *, local_activity=False, on_moderate=None, account_store=None,
+                        on_recap_activity=None):
     """Run only enabled feeds. Cancelling this coroutine also closes their connections."""
     from viewer_counts import tiktok_viewers, twitch_viewers
 
@@ -266,7 +284,7 @@ async def collect_feeds(twitch_name, tiktok_name, on_status, on_message, on_acti
                                             on_failure=lambda: on_status("Twitch activity", "Disconnected · retrying")))
         if tiktok_channel:
             group.create_task(supervise(
-                tiktok_loop, tiktok_channel, on_status, on_message, on_activity,
+                tiktok_loop, tiktok_channel, on_status, on_message, on_activity, on_recap_activity,
                 on_failure=lambda: on_status("TikTok", "Connection unavailable · retrying")))
             if on_viewers:
                 group.create_task(supervise(tiktok_viewers, tiktok_channel, on_viewers,

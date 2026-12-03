@@ -9,7 +9,8 @@ from PyQt6.QtWidgets import (
     QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 from activity_panel import ACTIVITY_FILTERS, PINNABLE
-from chat_history import DEFAULT_HISTORY_HOTKEY
+from chat_history import DEFAULT_HISTORY_HOTKEY, DEFAULT_LAYOUT_HOTKEY, DEFAULT_MARKER_HOTKEY
+from chat_updates import UpdatesWidget
 from chat_version import VERSION
 from twitch_app import PUBLIC_CLIENT_ID
 
@@ -72,6 +73,10 @@ class ChatPreferences:
     activity_types: frozenset = frozenset(ACTIVITY_FILTERS)
     pin_types: frozenset = PINNABLE
     show_header_icon: bool = True
+    layout_hotkey: str = DEFAULT_LAYOUT_HOTKEY
+    marker_hotkey: str = DEFAULT_MARKER_HOTKEY
+    match_mentions: bool = True
+    match_activity_types: frozenset = PINNABLE
 
     def has_channels(self):
         selected = [(platform, name) for enabled, platform, name in (
@@ -102,6 +107,10 @@ class ChatPreferences:
             custom_x=_number(settings, 'customX', defaults.custom_x, (-100000, 100000)),
             custom_y=_number(settings, 'customY', defaults.custom_y, (-100000, 100000)),
             history_hotkey=str(settings.value('historyHotkey', defaults.history_hotkey) or ''),
+            layout_hotkey=str(settings.value('layoutHotkey', defaults.layout_hotkey) or ''),
+            marker_hotkey=str(settings.value('markerHotkey', defaults.marker_hotkey) or ''),
+            match_mentions=_checked(settings, 'matchMentions', defaults.match_mentions),
+            match_activity_types=_categories(settings, 'matchActivityTypes', PINNABLE),
             activity_types=_categories(settings, 'activityTypes', ACTIVITY_FILTERS),
             pin_types=_categories(settings, 'pinTypes', PINNABLE),
         )
@@ -122,6 +131,10 @@ class ChatPreferences:
         settings.setValue('customX', self.custom_x)
         settings.setValue('customY', self.custom_y)
         settings.setValue('historyHotkey', self.history_hotkey)
+        settings.setValue('layoutHotkey', self.layout_hotkey)
+        settings.setValue('markerHotkey', self.marker_hotkey)
+        settings.setValue('matchMentions', self.match_mentions)
+        settings.setValue('matchActivityTypes', ','.join(sorted(self.match_activity_types)))
         settings.setValue('activityTypes', ','.join(sorted(self.activity_types)))
         settings.setValue('pinTypes', ','.join(sorted(self.pin_types)))
         settings.sync()
@@ -131,13 +144,16 @@ class ChatSettingsDialog(QDialog):
     preview_requested = pyqtSignal()
     appearance_changed = pyqtSignal()
     catch_up_requested = pyqtSignal()
+    layout_toggle_requested = pyqtSignal()
+    session_requested = pyqtSignal()
     sign_in_requested = pyqtSignal(str, str)
     sign_out_requested = pyqtSignal()
     cancel_sign_in = pyqtSignal()
 
-    def __init__(self, initial: ChatPreferences, validate_hotkey=None):
+    def __init__(self, initial: ChatPreferences, validate_hotkey=None, *, validate_hotkeys=None):
         super().__init__()
         self.validate_hotkey = validate_hotkey
+        self.validate_hotkeys = validate_hotkeys
         self.custom_x, self.custom_y = initial.custom_x, initial.custom_y
         self.setWindowTitle(f'FiredUpLynx Stream Chat {VERSION} · Settings')
         self.setSizeGripEnabled(True)
@@ -204,13 +220,24 @@ class ChatSettingsDialog(QDialog):
         form.addRow(self.viewers_box)
         self.header_icon_box = QCheckBox('Lynx Icon')
         form.addRow(self.header_icon_box)
-        self.hotkey = QKeySequenceEdit()
-        self.hotkey.setMaximumSequenceLength(1)
-        self.hotkey.setClearButtonEnabled(True)
+        self.hotkey = self._shortcut_box()
+        self.layout_hotkey = self._shortcut_box()
+        self.marker_hotkey = self._shortcut_box()
         form.addRow('Catch-up shortcut', self.hotkey)
-        catch_up = QPushButton('Open catch-up and pinned activity')
+        form.addRow('Switch layout shortcut', self.layout_hotkey)
+        form.addRow('Mark clip shortcut', self.marker_hotkey)
+        actions = QHBoxLayout()
+        self.layout_button = QPushButton()
+        self.layout_button.clicked.connect(self.layout_toggle_requested.emit)
+        self.set_match_mode(False)
+        catch_up = QPushButton('Open catch-up')
         catch_up.clicked.connect(self.catch_up_requested.emit)
-        form.addRow(catch_up)
+        actions.addWidget(self.layout_button)
+        actions.addWidget(catch_up)
+        form.addRow(actions)
+        self.session_button = QPushButton('Clip markers and session recap')
+        self.session_button.clicked.connect(self.session_requested.emit)
+        form.addRow(self.session_button)
         self.preview_button = QPushButton('Preview with sample chat')
         self.preview_button.clicked.connect(self.preview_requested.emit)
         form.addRow(self.preview_button)
@@ -240,6 +267,31 @@ class ChatSettingsDialog(QDialog):
         self.twitch_box.toggled.connect(lambda _: self.streamlabs_box.setChecked(False))
         self.tabs.addTab(contents, 'Activity')
 
+        match = QWidget()
+        interrupts = QVBoxLayout(match)
+        explanation = QLabel('Ingame shows a compact header. The following events can expand it for eight seconds.')
+        explanation.setWordWrap(True)
+        interrupts.addWidget(explanation)
+        self.mentions_box = QCheckBox('@mentions of your channel')
+        interrupts.addWidget(self.mentions_box)
+        pinned_group = QGroupBox('Pinned activity')
+        pinned_layout = QVBoxLayout(pinned_group)
+        self.match_checks = {}
+        for key, label in ACTIVITY_FILTERS.items():
+            if key in PINNABLE:
+                check = self.match_checks[key] = QCheckBox(label)
+                pinned_layout.addWidget(check)
+                self.visible_checks[key].toggled.connect(self._update_match_controls)
+                self.pin_checks[key].toggled.connect(self._update_match_controls)
+        self.activity_box.toggled.connect(self._update_match_controls)
+        pinned_hint = QLabel('Enable Show and Pin for an activity in the Activity tab to use it here.')
+        pinned_hint.setWordWrap(True)
+        pinned_layout.addWidget(pinned_hint)
+        interrupts.addWidget(pinned_group)
+        interrupts.addStretch()
+        self.tabs.addTab(match, 'Ingame')
+        self.tabs.addTab(UpdatesWidget(), 'Updates')
+
         self.channel_error = QLabel()
         self.channel_error.setWordWrap(True)
         self.channel_error.hide()
@@ -258,8 +310,8 @@ class ChatSettingsDialog(QDialog):
         for control in (self.width_box, self.text_box, self.opacity_box):
             control.valueChanged.connect(self.appearance_changed.emit)
         self.position_box.currentTextChanged.connect(self.appearance_changed.emit)
-        for control in (self.viewers_box, self.header_icon_box, self.activity_box,
-                        *self.visible_checks.values(), *self.pin_checks.values()):
+        for control in (self.viewers_box, self.header_icon_box, self.activity_box, self.mentions_box,
+                        *self.visible_checks.values(), *self.pin_checks.values(), *self.match_checks.values()):
             control.toggled.connect(self.appearance_changed.emit)
         for control in (self.twitch_name, self.tiktok_name):
             control.textChanged.connect(self.appearance_changed.emit)
@@ -298,6 +350,21 @@ class ChatSettingsDialog(QDialog):
         else:
             self.position_box.setCurrentText('Custom')
 
+    def set_match_mode(self, active):
+        self.layout_button.setText('Switch to Lobby' if active else 'Switch to Ingame')
+
+    def _update_match_controls(self):
+        for key, check in self.match_checks.items():
+            check.setEnabled(self.activity_box.isChecked() and self.visible_checks[key].isChecked()
+                             and self.pin_checks[key].isChecked())
+
+    @staticmethod
+    def _shortcut_box():
+        box = QKeySequenceEdit()
+        box.setMaximumSequenceLength(1)
+        box.setClearButtonEnabled(True)
+        return box
+
     @staticmethod
     def _number_box(limits, step, suffix):
         box = QSpinBox()
@@ -316,10 +383,16 @@ class ChatSettingsDialog(QDialog):
         self.activity_box.setChecked(prefs.show_activity)
         self.custom_x, self.custom_y = prefs.custom_x, prefs.custom_y
         self.hotkey.setKeySequence(QKeySequence(prefs.history_hotkey))
+        self.layout_hotkey.setKeySequence(QKeySequence(prefs.layout_hotkey))
+        self.marker_hotkey.setKeySequence(QKeySequence(prefs.marker_hotkey))
+        self.mentions_box.setChecked(prefs.match_mentions)
         for key, box in self.visible_checks.items():
             box.setChecked(key in prefs.activity_types)
         for key, box in self.pin_checks.items():
             box.setChecked(key in prefs.pin_types)
+        for key, box in self.match_checks.items():
+            box.setChecked(key in prefs.match_activity_types)
+        self._update_match_controls()
 
     def _fill(self, prefs):
         self._fill_display(prefs)
@@ -354,14 +427,17 @@ class ChatSettingsDialog(QDialog):
             self.channel_error.show()
             (self.twitch_name if self.twitch_box.isChecked() else self.tiktok_name).setFocus()
             return
-        if self.validate_hotkey:
-            problem = self.validate_hotkey(self.preferences().history_hotkey)
-            if problem:
-                self.tabs.setCurrentIndex(1)
-                self.channel_error.setText(problem)
-                self.channel_error.show()
-                self.hotkey.setFocus()
-                return
+        prefs = self.preferences()
+        problem = ''
+        if self.validate_hotkeys:
+            problem = self.validate_hotkeys(prefs.history_hotkey, prefs.layout_hotkey, prefs.marker_hotkey)
+        elif self.validate_hotkey:
+            problem = self.validate_hotkey(prefs.history_hotkey)
+        if problem:
+            self.tabs.setCurrentIndex(1)
+            self.channel_error.setText(problem)
+            self.channel_error.show()
+            return
         super().accept()
 
     def preferences(self) -> ChatPreferences:
@@ -380,6 +456,10 @@ class ChatSettingsDialog(QDialog):
             show_streamlabs=self.streamlabs_box.isChecked(),
             custom_x=self.custom_x, custom_y=self.custom_y,
             history_hotkey=self.hotkey.keySequence().toString(QKeySequence.SequenceFormat.PortableText),
+            layout_hotkey=self.layout_hotkey.keySequence().toString(QKeySequence.SequenceFormat.PortableText),
+            marker_hotkey=self.marker_hotkey.keySequence().toString(QKeySequence.SequenceFormat.PortableText),
+            match_mentions=self.mentions_box.isChecked(),
+            match_activity_types=frozenset(k for k, box in self.match_checks.items() if box.isChecked()),
             activity_types=frozenset(k for k, box in self.visible_checks.items() if box.isChecked()),
             pin_types=frozenset(k for k, box in self.pin_checks.items() if box.isChecked()),
         )

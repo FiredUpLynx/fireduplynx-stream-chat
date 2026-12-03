@@ -1,8 +1,13 @@
 import asyncio
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
 from activity_panel import ACTIVITY_FILTERS, PINNABLE, ActivityFeed
+from chat_feeds import bind_tiktok_activity, DisconnectEvent, LikeEvent
+from stream_session import StreamSession
 from viewer_counts import ViewerSnapshot, format_count, format_viewer_snapshot, merge_viewer_snapshot, poll_count
 
 
@@ -55,6 +60,34 @@ class ActivityTests(unittest.TestCase):
 
 
 class ViewerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_likes_reach_the_active_recap_before_the_display_batch(self):
+        handlers, displayed = {}, []
+        def on(kind):
+            return lambda handle: handlers.setdefault(kind, handle)
+        client = SimpleNamespace(on=on)
+        with TemporaryDirectory() as temp:
+            session = StreamSession(Path(temp) / 'test.db')
+            try:
+                session.configure(tiktok='lynx')
+                bind_tiktok_activity(client, 'lynx', lambda *row: displayed.append(row), session.record_activity)
+                first = session.start_session()
+                likes = SimpleNamespace(count=42, common=SimpleNamespace(msg_id=94),
+                                        user=SimpleNamespace(nickname='Ari'))
+                handlers[LikeEvent](likes)
+                handlers[LikeEvent](likes)
+                self.assertFalse(displayed)
+                self.assertEqual([(r['actor'], r['units']) for r in session.recap(first)], [('Ari', 42)])
+                session.end_session()
+                second = session.start_session()
+                handlers[LikeEvent](SimpleNamespace(count=3, common=SimpleNamespace(msg_id=95), user=None))
+                handlers[DisconnectEvent](None)
+                self.assertEqual([(r['actor'], r['units']) for r in session.recap(second)], [('', 3)])
+                self.assertEqual([(r['actor'], r['units']) for r in session.recap(first)], [('Ari', 42)])
+                self.assertEqual([(platform, kind, value.quantity) for platform, kind, value in displayed],
+                                 [('TikTok', 'Likes', 45)])
+            finally:
+                session.close()
+
     def test_age_and_first_miss(self):
         first = merge_viewer_snapshot(None, '—', now=5)
         self.assertEqual(format_viewer_snapshot(first, now=10), ('—', True))

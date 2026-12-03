@@ -1,4 +1,4 @@
-"""Private, in-memory catch-up history and its Windows shortcut."""
+"""Private catch-up history and Windows shortcuts for the overlay."""
 
 import ctypes
 import re
@@ -7,6 +7,7 @@ from collections import deque
 from ctypes import wintypes
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import cycle
 
 from PyQt6.QtCore import QAbstractNativeEventFilter, QObject, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QKeySequence
@@ -17,6 +18,8 @@ from PyQt6.QtWidgets import (
 
 
 DEFAULT_HISTORY_HOTKEY = 'Ctrl+Alt+H'
+DEFAULT_LAYOUT_HOTKEY = 'Ctrl+Alt+L'
+DEFAULT_MARKER_HOTKEY = 'Ctrl+Alt+M'
 HISTORY_LIMIT = 100
 
 
@@ -224,22 +227,32 @@ class _HotkeyFilter(QAbstractNativeEventFilter):
         self.owner = owner
 
     def nativeEventFilter(self, event_type, message):
-        if self.owner._active_id and bytes(event_type) in (b'windows_generic_MSG', b'windows_dispatcher_MSG'):
+        if bytes(event_type) in (b'windows_generic_MSG', b'windows_dispatcher_MSG'):
             msg = wintypes.MSG.from_address(int(message))
-            if not msg.hWnd and msg.message == 0x0312 and msg.wParam == self.owner._active_id:
-                self.owner.activated.emit()
-                return True, 0
+            if not msg.hWnd and msg.message == 0x0312:  # WM_HOTKEY sent to our thread
+                action = self.owner._actions_by_id.get(msg.wParam)
+                if action is not None:
+                    self.owner.activated.emit(action)
+                    return True, 0
         return False, 0
 
 
-class GlobalHotkey(QObject):
-    activated = pyqtSignal()
+class GlobalHotkeys(QObject):
+    """One native registration per chord, shared by all three configurable actions."""
+
+    activated = pyqtSignal(str)
+    _actions = ('history', 'layout', 'marker')
+    _labels = {'history': 'Catch-up', 'layout': 'Lobby/Ingame', 'marker': 'Clip marker'}
+    # RegisterHotKey identifiers are scoped to the thread; keep a common pool
+    # across instances and avoid immediately recycling an ID with a queued event.
+    _candidates = cycle(range(0x464B, 0xC000))
+    _reserved = set()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.last_error = ''
-        self._active_id = 0
-        self._binding = None
+        self._registrations = {}
+        self._actions_by_id = {}
         self._filter = _HotkeyFilter(self)
         self._api = None
         if sys.platform == 'win32':
@@ -250,42 +263,70 @@ class GlobalHotkey(QObject):
             self._api.UnregisterHotKey.restype = wintypes.BOOL
         QApplication.instance().installNativeEventFilter(self._filter)
 
-    def set_shortcut(self, text):
-        self.last_error = ''
-        if not text.strip():
-            self._unregister()
-            return True
-        try:
-            binding = parse_hotkey(text)
-        except ValueError as exc:
-            self.last_error = str(exc)
-            return False
-        if not self._api:
-            self.last_error = 'Global shortcuts require Windows.'
-            return False
-        if binding == self._binding:
-            return True
-        # Register the replacement before surrendering a working shortcut.
-        candidate = 0x464C if self._active_id == 0x464B else 0x464B
-        modifiers, key = binding
-        if not self._api.RegisterHotKey(None, candidate, modifiers | 0x4000, key):
-            code = ctypes.get_last_error()
-            self.last_error = ('This shortcut is already in use.' if code == 1409
-                               else f'Windows could not register this shortcut (error {code}).')
-            return False
-        self._unregister()
-        self._active_id = candidate
-        self._binding = binding
-        return True
+    def start(self, history, layout, marker):
+        """Enable available shortcuts at startup and report any unavailable ones."""
+        return self._apply((history, layout, marker), partial=True)
 
-    def _unregister(self):
-        if self._active_id:
-            self._api.UnregisterHotKey(None, self._active_id)
-            self._active_id = 0
-            self._binding = None
+    def set_shortcuts(self, history, layout, marker):
+        """Apply every edit or preserve all old assignments. Empty text disables."""
+        return self._apply((history, layout, marker), partial=False)
+
+    def _register(self, binding):
+        if self._api is None:
+            raise ValueError('Global shortcuts require Windows.')
+        if len(self._reserved) >= 0xC000 - 0x464B:
+            raise ValueError('No shortcut identifiers are available.')
+        identifier = next(candidate for candidate in self._candidates if candidate not in self._reserved)
+        modifiers, key = binding
+        if not self._api.RegisterHotKey(None, identifier, modifiers | 0x4000, key):  # MOD_NOREPEAT
+            code = ctypes.get_last_error() if sys.platform == 'win32' else 0
+            if code == 1409:
+                raise ValueError('This shortcut is already in use.')
+            raise ValueError(f'Windows could not register this shortcut (error {code}).')
+        self._reserved.add(identifier)
+        return identifier
+
+    def _unregister(self, identifiers):
+        for identifier in identifiers:
+            self._api.UnregisterHotKey(None, identifier)
+            self._reserved.discard(identifier)
+
+    def _apply(self, values, partial):
+        bindings = {}
+        errors = []
+        staged = {}
+        for action, value in zip(self._actions, values):
+            if not value.strip():
+                continue
+            try:
+                chord = parse_hotkey(value)
+                if chord in bindings:
+                    other = self._labels[bindings[chord]]
+                    raise ValueError(f'Choose a different shortcut from {other}.')
+                if chord not in self._registrations:
+                    staged[chord] = self._register(chord)
+                bindings[chord] = action
+            except ValueError as exc:
+                errors.append(f'{self._labels[action]} ({value}): {exc}')
+                if not partial:
+                    self._unregister(staged.values())
+                    self.last_error = errors[0]
+                    return self.last_error
+
+        # Reuse native registrations when swapping actions. Keep the old ones
+        # until every replacement is known to work, so rollback never has to
+        # compete with another process to get our original shortcuts back.
+        registrations = {**self._registrations, **staged}
+        self._actions_by_id = {registrations[chord]: action for chord, action in bindings.items()}
+        self._unregister(identifier for chord, identifier in self._registrations.items() if chord not in bindings)
+        self._registrations = {chord: registrations[chord] for chord in bindings}
+        self.last_error = '\n'.join(errors)
+        return self.last_error
 
     def close(self):
-        self._unregister()
+        self._actions_by_id.clear()
+        self._unregister(self._registrations.values())
+        self._registrations.clear()
         app = QApplication.instance()
         if app is not None:
             app.removeNativeEventFilter(self._filter)

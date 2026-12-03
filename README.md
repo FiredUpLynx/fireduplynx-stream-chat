@@ -6,14 +6,37 @@ A click-through Windows overlay for streamers who want to read Twitch and TikTok
 
 1. [Download the standalone Windows x64 app](https://github.com/FiredUpLynx/fireduplynx-stream-chat/releases/latest/download/FiredUpLynx-Stream-Chat-Windows-x64.exe) and double-click it. Python is included. The [release page](https://github.com/FiredUpLynx/fireduplynx-stream-chat/releases/latest) lists the checksum and third-party notices.
 2. Click the **gear** in the overlay, enter your Twitch username, TikTok username, or both, and click **OK**. You can return to the gear during a stream to change channels. The overlay reconnects and remembers your choices on that Windows account.
-
 3. Open **Layout → Preview with sample chat** to try the panel before going live. Drag the sample panel around your game HUD and adjust text size, width, or opacity. Toggle **Lynx Icon** to show or hide the lynx beside “Stream chat.” **OK** saves your layout. **Cancel** restores your previous layout. Real chat continues collecting while you preview.
 
-## Catch up during a game
+## Shortcuts for game night
 
-Press **Ctrl+Alt+H** to open the last 100 messages from both channels. A marker shows what arrived since your last visit. Mentions of your channel stand out. Press the shortcut again while the window is active, or press **Esc**, to close it. You can change or clear the shortcut in **Layout** and open catch-up from the tray or gear. The live panel stays click-through.
+| Default shortcut | Action |
+| --- | --- |
+| **Ctrl+Alt+L** | Switch between the full **Lobby** panel and the compact **Ingame** header. |
+| **Ctrl+Alt+M** | Save the current recording time as a clip marker. |
+| **Ctrl+Alt+H** | Open or close catch-up. |
+
+Change or clear any shortcut in **Gear → Layout**. Stream Chat opens in Lobby. In **Gear → Ingame**, choose which mentions or pinned events can expand the header for eight seconds. Other messages still collect in catch-up. The layout switch controls only the chat overlay and works independently of your streaming scenes.
+
+### Catch up during a game
+
+Press **Ctrl+Alt+H** to open the last 100 messages from both channels. A marker shows what arrived since your last visit. Mentions of your channel stand out. Press the shortcut again while the window is active, or press **Esc**, to close it. Catch-up also opens from the tray or gear.
 
 Gifts, gift subs, subscriptions, Bits and tips are pinned by default. In the catch-up window, select a pin and click **Acknowledge** after thanking the viewer. In **Activity** you can choose which events appear and which stay pinned. Likes, follows and shares can each be hidden. Chat history and pending pins last for the current app session.
+
+## Mark highlights and save a stream recap
+
+1. Open **Gear → Layout → Clip markers and session recap** and click **Start session** when you want to begin saving activity. You can also open this window from the tray.
+2. When you start a recording in Streamlabs, TikTok LIVE Studio or another recorder, click **Start / sync recording clock**. If the recording is already running, enter its elapsed time. Press **Ctrl+Alt+M** during play to capture a timestamp without leaving the game. For a new recording file, start a new session so its timecodes have their own list.
+3. Click **End session** to open **Stream recap**. Expand a platform and activity category to see the viewers and quantities reported by the connected feeds. Use the **Clip markers** tab to rename highlights. Each tab has its own CSV export.
+
+The recap counts activity received while the session is active. It can miss events while Stream Chat is closed or a feed is disconnected. When Streamlabs reports a community gift and its individual recipients without a shared ID, the recap matches the giver, quantity and a five-second window. Separate gifts from the same giver in that window can be grouped together. Check your platform dashboard for payouts.
+
+Starting a session saves markers and recap data on this PC at `%LOCALAPPDATA%\FiredUpLynx Stream Chat\sessions.sqlite3`. Reopening with the same channels resumes an active session. Changing channels ends it. Use the session picker to revisit, export or delete a saved session.
+
+## Update the Windows app
+
+Open **Gear → Updates → Check for updates** to see your installed version, the latest GitHub release and its notes. If a newer version is available, choose **Download and install when I quit**. Stream Chat verifies the Windows download against GitHub’s SHA-256 digest. You can cancel the scheduled installation before quitting. After your stream, quit from the tray and use your usual shortcut the next time you open the app.
 
 ## Chat, viewers and activity
 

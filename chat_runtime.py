@@ -134,7 +134,8 @@ class FeedRunner(QObject):
         try:
             await collect_feeds(twitch, tiktok, callback('status'), callback('message'),
                                 callback('activity'), callback('viewers'), local_activity=local,
-                                on_moderate=callback('moderate'), account_store=self.account_store)
+                                on_moderate=callback('moderate'), account_store=self.account_store,
+                                on_recap_activity=callback('recap_activity'))
         except Exception as exc:
             for platform, channel in [('Twitch', twitch), ('TikTok', tiktok)]:
                 if channel:

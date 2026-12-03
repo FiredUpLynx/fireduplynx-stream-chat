@@ -3,11 +3,14 @@
 import os
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 def run(panel_factory):
     try:
-        return _exercise(panel_factory)
+        with TemporaryDirectory() as local:
+            os.environ['LOCALAPPDATA'] = local
+            return _exercise(panel_factory)
     except Exception as error:
         if sys.stderr is not None:
             print(f'Offline build check failed: {error}', file=sys.stderr)
@@ -21,6 +24,9 @@ def _exercise(panel_factory):
 
     from chat_settings import ChatPreferences, ChatSettingsDialog
     from overlay_preview import OverlayPreview
+    from session_dialog import SessionDialog
+    from stream_session import StreamSession
+    from activity_details import ActivityText
     from twitch_app import PUBLIC_CLIENT_ID
     from viewer_counts import format_viewer_snapshot
 
@@ -33,6 +39,9 @@ def _exercise(panel_factory):
     panel = panel_factory(ChatPreferences(twitch_channel='sample_channel', show_tiktok=False))
     dialog = ChatSettingsDialog(ChatPreferences())
     preview = OverlayPreview(dialog, panel, panel_factory, lambda window: None)
+    session = StreamSession()
+    session.configure(twitch='sample_channel')
+    tools = SessionDialog(session)
     try:
         # Exercise the packaged sign-in button locally without starting an OAuth request.
         if not PUBLIC_CLIENT_ID.isascii() or not PUBLIC_CLIENT_ID.isalnum() or len(PUBLIC_CLIENT_ID) < 8:
@@ -63,8 +72,22 @@ def _exercise(panel_factory):
         if (any(row.id == acknowledged for row in sample.activities.pinned()) or len(panel.history.entries) != 1
                 or not panel.history.entries[0].mention or not stale or not count.startswith('0 ·')):
             return 1
+        panel.toggle_match_mode()
+        if not panel.match_mode or panel.rows:
+            return 1
+        tools.start.click()
+        active = session.active_id
+        if active is None or not session.sync_clock(60) or not session.mark_clip():
+            return 1
+        session.record_activity('Twitch', 'Bits', ActivityText('guest cheered 5 Bits', 'guest', 5))
+        tools.end.click()
+        if (len(session.markers(active)) != 1 or session.recap(active)[0]['units'] != 5
+                or tools.tree.topLevelItemCount() != 1):
+            return 1
         return 0
     finally:
+        tools.close()
+        session.close()
         preview.close()
         dialog.close()
         panel.close()

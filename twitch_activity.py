@@ -14,6 +14,7 @@ import httpx
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
+from activity_details import ActivityText
 
 OAUTH = 'https://id.twitch.tv/oauth2'
 EVENTSUB = 'https://api.twitch.tv/helix/eventsub/subscriptions'
@@ -203,18 +204,19 @@ def event_row(event_type, data):
     viewer = ('Anonymous' if data.get('is_anonymous') else
               data.get('user_name') or data.get('user_login') or 'A viewer')
     if event_type == 'channel.follow':
-        return 'Follow', f'{viewer} followed'
+        return 'Follow', ActivityText(f'{viewer} followed', viewer)
     if event_type == 'channel.subscribe' and not data.get('is_gift'):
-        return 'Subscription', f'{viewer} subscribed'
+        return 'Subscription', ActivityText(f'{viewer} subscribed', viewer)
     if event_type == 'channel.subscription.gift':
         count = data['total']
-        return 'Gift subs', f'{viewer} gifted {count} {"sub" if count == 1 else "subs"}'
+        return 'Gift subs', ActivityText(f'{viewer} gifted {count} {"sub" if count == 1 else "subs"}', viewer, count)
     if event_type == 'channel.subscription.message':
-        return 'Subscription', f'{viewer} resubscribed ({data["cumulative_months"]} months)'
+        return 'Subscription', ActivityText(f'{viewer} resubscribed ({data["cumulative_months"]} months)', viewer)
     if event_type == 'channel.cheer':
-        return 'Bits', f'{viewer} cheered {data["bits"]} Bits'
+        return 'Bits', ActivityText(f'{viewer} cheered {data["bits"]} Bits', viewer, data['bits'])
     if event_type == 'channel.raid':
-        return 'Raid', f'{data["from_broadcaster_user_name"]} raided with {data["viewers"]} viewers'
+        raider = data['from_broadcaster_user_name']
+        return 'Raid', ActivityText(f'{raider} raided with {data["viewers"]} viewers', raider, detail=f'{data["viewers"]} viewers')
     return None
 
 
@@ -265,6 +267,7 @@ def receive_event(message, account, seen, publish):
     seen.append(msg_id)
     row = event_row(subscription['type'], event)
     if row:
+        row[1].event_id = f'EventSub:{msg_id}'
         publish('Twitch', *row)
 
 

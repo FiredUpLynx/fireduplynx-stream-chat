@@ -6,6 +6,8 @@ import time
 from collections import Counter, deque
 from datetime import datetime, timezone
 
+from activity_details import ActivityText
+
 
 async def read_recent_events():
     reader, writer = await asyncio.open_connection("127.0.0.1", 28194, limit=16 * 1024 * 1024)
@@ -42,38 +44,49 @@ def activity_row(event):
         return None
     event_type = event.get("type")
     viewer = text_value(event, "display_name", "name", "from_display_name", "from") or "Anonymous"
+    when = timestamp(event)
     if event_type == "donation":
         amount = text_value(event, "formatted_amount", "formattedAmount")
         if not amount:
             amount = " ".join(filter(None, [text_value(event, "amount"), text_value(event, "currency")]))
-        return "Streamlabs", "Tip", f"{viewer} tipped {amount}".rstrip()
+        return "Streamlabs", "Tip", ActivityText(f"{viewer} tipped {amount}".rstrip(), viewer, detail=amount,
+                                                 occurred_at=when)
     if event.get("platform") not in ("twitch", "twitch_account"):
         return None
     if event_type == "follow":
-        return "Twitch", "Follow", f"{viewer} followed"
+        return "Twitch", "Follow", ActivityText(f"{viewer} followed", viewer, occurred_at=when)
     if event_type == "bits":
         amount = text_value(event, "amount")
-        return "Twitch", "Bits", (f"{viewer} cheered {amount} Bits" if amount else f"{viewer} cheered")
+        summary = f"{viewer} cheered {amount} Bits" if amount else f"{viewer} cheered"
+        return "Twitch", "Bits", ActivityText(summary, viewer, amount, occurred_at=when)
     if event_type == "subscription":
         gifter = text_value(event, "gifter")
         subtype = text_value(event, "sub_type").casefold()
+        group = text_value(event, "community_gift_id", "communityGiftId", "origin_id", "msg-param-community-gift-id",
+                           "msg-param-origin-id")
         if subtype in ("submysterygift", "anonsubmysterygift"):
             giver = "Anonymous" if subtype.startswith("anon") else gifter or viewer
             amount = text_value(event, "amount")
             count = f"{amount} " if amount.isdecimal() and int(amount) > 0 else ""
-            return "Twitch", "Gift subs", f"{giver} gifted {count}community subs"
+            return "Twitch", "Gift subs", ActivityText(f"{giver} gifted {count}community subs", giver, amount,
+                "Community gifts without named recipients", occurred_at=when, gift_report="community", gift_group=group)
         if gifter or "gift" in subtype:
-            return "Twitch", "Gift sub", f"{gifter or 'Anonymous'} gifted a sub to {viewer}"
+            giver = gifter or 'Anonymous'
+            return "Twitch", "Gift sub", ActivityText(f"{giver} gifted a sub to {viewer}", giver, detail=f"To {viewer}",
+                occurred_at=when, gift_report="recipient", gift_group=group)
         months = text_value(event, "months")
         if months.isdecimal() and int(months) > 1:
-            return "Twitch", "Subscription", f"{viewer} resubscribed ({months} months)"
-        return "Twitch", "Subscription", f"{viewer} subscribed"
+            return "Twitch", "Subscription", ActivityText(f"{viewer} resubscribed ({months} months)", viewer, occurred_at=when)
+        return "Twitch", "Subscription", ActivityText(f"{viewer} subscribed", viewer, occurred_at=when)
     return None
 
 
 def timestamp(event):
     value = text_value(event, "created_at", "iso8601Created", "createdAt")
     try:
+        if value.replace(".", "", 1).isdigit():
+            numeric = float(value)
+            return numeric / 1000 if numeric >= 100_000_000_000 else numeric
         date = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if date.tzinfo is None:
             date = date.replace(tzinfo=timezone.utc)
@@ -111,6 +124,9 @@ class RecentActivity:
                 keys.append((row, raw_hash))
             if not keys:
                 continue
+            identifier = text_value(event, "_id", "uuid", "hash")
+            if identifier:
+                row[2].event_id = "Streamlabs:" + identifier
             familiar = any(key in self.seen for key in keys)
             for key in keys:
                 if key not in self.seen:

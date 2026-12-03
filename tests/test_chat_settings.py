@@ -30,9 +30,12 @@ class SettingsTests(unittest.TestCase):
             self.assertTrue(before.show_header_icon)
             self.assertEqual(before.activity_types, frozenset(ACTIVITY_FILTERS))
             self.assertEqual(before.pin_types, PINNABLE)
+            self.assertEqual((before.match_mentions, before.match_activity_types), (True, PINNABLE))
+            self.assertEqual((before.layout_hotkey, before.marker_hotkey), ('Ctrl+Alt+L', 'Ctrl+Alt+M'))
             changed = replace(before, position='Custom', custom_x=-960, custom_y=100,
                               activity_types=frozenset(), pin_types=frozenset(),
-                              history_hotkey='', show_header_icon=False)
+                              history_hotkey='', show_header_icon=False, layout_hotkey='',
+                              marker_hotkey='Ctrl+F9', match_mentions=False, match_activity_types=frozenset())
             changed.save(settings)
             self.assertFalse(settings.value('showHeaderIcon', type=bool))
             self.assertEqual(ChatPreferences.load(QSettings(file, QSettings.Format.IniFormat)), changed)
@@ -46,6 +49,38 @@ class SettingsTests(unittest.TestCase):
         self.assertNotEqual(dialog.result(), dialog.DialogCode.Accepted)
         self.assertEqual(dialog.tabs.currentIndex(), 1)
         self.assertIn('in use', dialog.channel_error.text())
+
+    def test_ingame_controls_shortcuts_and_session_actions(self):
+        calls = []
+        def validate(*keys):
+            calls.append(keys)
+            return 'Mark clip shortcut is in use.'
+
+        prefs = ChatPreferences(twitch_channel='lynx', show_tiktok=False)
+        dialog = ChatSettingsDialog(prefs, validate_hotkeys=validate)
+        self.addCleanup(dialog.deleteLater)
+        actions = []
+        dialog.layout_toggle_requested.connect(lambda: actions.append('layout'))
+        dialog.session_requested.connect(lambda: actions.append('session'))
+        dialog.layout_button.click()
+        dialog.session_button.click()
+        self.assertEqual(actions, ['layout', 'session'])
+        dialog.set_match_mode(True)
+        self.assertEqual(dialog.layout_button.text(), 'Switch to Lobby')
+        dialog.mentions_box.setChecked(False)
+        dialog.match_checks['bits'].setChecked(False)
+        dialog.pin_checks['gift'].setChecked(False)
+        self.assertFalse(dialog.match_checks['gift'].isEnabled())
+        self.assertTrue(dialog.match_checks['gift'].isChecked())
+        dialog.marker_hotkey.setKeySequence(QKeySequence('Ctrl+F8'))
+        chosen = dialog.preferences()
+        self.assertFalse(chosen.match_mentions)
+        self.assertEqual(chosen.match_activity_types, PINNABLE - {'bits'})
+        dialog.accept()
+        self.assertEqual(calls, [('Ctrl+Alt+H', 'Ctrl+Alt+L', 'Ctrl+F8')])
+        self.assertNotEqual(dialog.result(), dialog.DialogCode.Accepted)
+        self.assertEqual(dialog.tabs.tabText(dialog.tabs.currentIndex()), 'Layout')
+        self.assertIn('clip', dialog.channel_error.text())
 
     @patch('chat_settings.PUBLIC_CLIENT_ID', 'sharedclient')
     def test_twitch_sign_in_uses_the_publisher_app(self):

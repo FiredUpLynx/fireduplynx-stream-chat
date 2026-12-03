@@ -66,6 +66,11 @@ class OverlayPreview:
         dialog.preview_requested.connect(self.toggle)
         dialog.appearance_changed.connect(self.refresh)
         dialog.finished.connect(self.close)
+        panel.mode_changed.connect(self._set_sample_mode)
+
+    def _set_sample_mode(self, active):
+        if self.sample is not None and self.sample.match_mode != active:
+            self.sample.toggle_match_mode()
 
     def toggle(self):
         if self.sample is not None:
@@ -93,6 +98,7 @@ class OverlayPreview:
         sample.position_chosen.connect(self.dialog.set_preview_position)
         _sample_events(sample, prefs)
         self.sample = sample
+        self._set_sample_mode(self.panel.match_mode)
         self.seed_key = seed_key
         if old is not None:
             old.hide()
