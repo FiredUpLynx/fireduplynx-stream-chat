@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QSettings
@@ -31,7 +32,7 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(before.pin_types, PINNABLE)
             changed = replace(before, position='Custom', custom_x=-960, custom_y=100,
                               activity_types=frozenset(), pin_types=frozenset(),
-                              history_hotkey='', twitch_client_id='exampleclient', show_header_icon=False)
+                              history_hotkey='', show_header_icon=False)
             changed.save(settings)
             self.assertFalse(settings.value('showHeaderIcon', type=bool))
             self.assertEqual(ChatPreferences.load(QSettings(file, QSettings.Format.IniFormat)), changed)
@@ -46,7 +47,8 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(dialog.tabs.currentIndex(), 1)
         self.assertIn('in use', dialog.channel_error.text())
 
-    def test_twitch_sign_in_requires_own_channel_and_public_id(self):
+    @patch('chat_settings.PUBLIC_CLIENT_ID', 'sharedclient')
+    def test_twitch_sign_in_uses_the_publisher_app(self):
         dialog = ChatSettingsDialog(ChatPreferences())
         self.addCleanup(dialog.deleteLater)
         requests = []
@@ -54,13 +56,31 @@ class SettingsTests(unittest.TestCase):
         dialog.sign_in.click()
         self.assertFalse(requests)
         dialog.twitch_name.setText('@Example')
-        dialog.client_id.setText('examplepublicclient')
         dialog.sign_in.click()
-        self.assertEqual(requests, [('examplepublicclient', 'Example')])
+        self.assertEqual(requests, [('sharedclient', 'Example')])
         self.assertTrue(dialog.auth_pending)
+
+    @patch('chat_settings.PUBLIC_CLIENT_ID', 'sharedclient')
+    def test_previously_linked_broadcaster_switches_to_shared_app_only_on_new_sign_in(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = QSettings(str(Path(directory) / 'legacy.ini'), QSettings.Format.IniFormat)
+            settings.setValue('twitchClientId', 'oldpersonalclient')
+            settings.setValue('twitchChannel', 'example')
+            dialog = ChatSettingsDialog(ChatPreferences.load(settings))
+            self.addCleanup(dialog.deleteLater)
+            dialog.preferences().save(settings)
+            self.assertEqual(settings.value('twitchClientId'), 'oldpersonalclient')
+        requests = []
+        dialog.sign_in_requested.connect(lambda client, channel: requests.append((client, channel)))
         dialog.set_account('example')
         self.assertFalse(dialog.auth_pending)
         self.assertFalse(dialog.sign_in.isEnabled())
+        self.assertEqual(dialog.auth_status.text(), 'Linked to @example.')
+        dialog.sign_in.click()
+        self.assertFalse(requests)
+        dialog.set_account('')
+        dialog.sign_in.click()
+        self.assertEqual(requests, [('sharedclient', 'example')])
 
 
 if __name__ == '__main__':

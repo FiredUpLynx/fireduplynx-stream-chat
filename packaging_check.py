@@ -21,6 +21,7 @@ def _exercise(panel_factory):
 
     from chat_settings import ChatPreferences, ChatSettingsDialog
     from overlay_preview import OverlayPreview
+    from twitch_app import PUBLIC_CLIENT_ID
     from viewer_counts import format_viewer_snapshot
 
     app = QApplication(['stream-chat-check', '-platform', 'offscreen'])
@@ -33,6 +34,16 @@ def _exercise(panel_factory):
     dialog = ChatSettingsDialog(ChatPreferences())
     preview = OverlayPreview(dialog, panel, panel_factory, lambda window: None)
     try:
+        # Exercise the packaged sign-in button locally without starting an OAuth request.
+        if not PUBLIC_CLIENT_ID.isascii() or not PUBLIC_CLIENT_ID.isalnum() or len(PUBLIC_CLIENT_ID) < 8:
+            return 1
+        sign_ins = []
+        dialog.sign_in_requested.connect(lambda app_id, channel: sign_ins.append((app_id, channel)))
+        dialog.twitch_name.setText('sample_channel')
+        dialog.sign_in.click()
+        if sign_ins != [(PUBLIC_CLIENT_ID, 'sample_channel')]:
+            return 1
+        dialog.set_account('')
         preview.toggle()
         app.processEvents()
         sample = preview.sample

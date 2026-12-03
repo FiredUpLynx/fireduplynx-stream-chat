@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
 from activity_panel import ACTIVITY_FILTERS, PINNABLE
 from chat_history import DEFAULT_HISTORY_HOTKEY
 from chat_version import VERSION
+from twitch_app import PUBLIC_CLIENT_ID
 
 
 POSITIONS = ('Middle right', 'Middle left', 'Upper right', 'Upper left', 'Lower right', 'Lower left', 'Custom')
@@ -70,7 +71,6 @@ class ChatPreferences:
     history_hotkey: str = DEFAULT_HISTORY_HOTKEY
     activity_types: frozenset = frozenset(ACTIVITY_FILTERS)
     pin_types: frozenset = PINNABLE
-    twitch_client_id: str = ''
     show_header_icon: bool = True
 
     def has_channels(self):
@@ -104,7 +104,6 @@ class ChatPreferences:
             history_hotkey=str(settings.value('historyHotkey', defaults.history_hotkey) or ''),
             activity_types=_categories(settings, 'activityTypes', ACTIVITY_FILTERS),
             pin_types=_categories(settings, 'pinTypes', PINNABLE),
-            twitch_client_id=str(settings.value('twitchClientId', '') or ''),
         )
 
     def save(self, settings: QSettings):
@@ -125,7 +124,6 @@ class ChatPreferences:
         settings.setValue('historyHotkey', self.history_hotkey)
         settings.setValue('activityTypes', ','.join(sorted(self.activity_types)))
         settings.setValue('pinTypes', ','.join(sorted(self.pin_types)))
-        settings.setValue('twitchClientId', self.twitch_client_id)
         settings.sync()
 
 
@@ -172,13 +170,6 @@ class ChatSettingsDialog(QDialog):
         channel_form.addRow(self.feed_state)
         direct = QGroupBox('Direct Twitch alerts')
         direct_form = QFormLayout(direct)
-        self.client_id = QLineEdit()
-        self.client_id.setPlaceholderText('Public Twitch application Client ID')
-        direct_form.addRow('Client ID', self.client_id)
-        self.register_link = QLabel('<a href="https://dev.twitch.tv/console/apps/create">Register a public Twitch app</a> · Use http://localhost:3000 for its redirect URL.')
-        self.register_link.setWordWrap(True)
-        self.register_link.setOpenExternalLinks(True)
-        direct_form.addRow(self.register_link)
         actions = QHBoxLayout()
         self.sign_in = QPushButton('Sign in to Twitch')
         self.sign_out = QPushButton('Disconnect Twitch')
@@ -277,14 +268,14 @@ class ChatSettingsDialog(QDialog):
 
     def _sign_in(self):
         channel = _handle(self.twitch_name.text())
-        if not self.twitch_box.isChecked() or not _valid_handle('Twitch', channel) or not self.client_id.text().strip():
-            self.auth_status.setText('Enter your Twitch channel and a public Client ID first.')
+        if not self.twitch_box.isChecked() or not _valid_handle('Twitch', channel):
+            self.auth_status.setText('Select Twitch above and enter the channel you stream from.')
             return
         self.auth_pending = True
         self.cancel_auth.show()
         self.sign_in.setEnabled(False)
         self.auth_status.setText('Requesting a sign-in code…')
-        self.sign_in_requested.emit(self.client_id.text().strip(), channel)
+        self.sign_in_requested.emit(PUBLIC_CLIENT_ID, channel)
 
     def set_account(self, login):
         self.auth_pending = False
@@ -339,7 +330,6 @@ class ChatSettingsDialog(QDialog):
         self.twitch_name.setEnabled(prefs.show_twitch)
         self.tiktok_name.setEnabled(prefs.show_tiktok)
         self.streamlabs_box.setChecked(prefs.show_streamlabs)
-        self.client_id.setText(prefs.twitch_client_id)
         self.channel_error.hide()
 
     def accept(self):
@@ -392,5 +382,4 @@ class ChatSettingsDialog(QDialog):
             history_hotkey=self.hotkey.keySequence().toString(QKeySequence.SequenceFormat.PortableText),
             activity_types=frozenset(k for k, box in self.visible_checks.items() if box.isChecked()),
             pin_types=frozenset(k for k, box in self.pin_checks.items() if box.isChecked()),
-            twitch_client_id=self.client_id.text().strip(),
         )

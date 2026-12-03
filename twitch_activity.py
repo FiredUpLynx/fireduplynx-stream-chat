@@ -130,13 +130,13 @@ async def sign_in(web, store, client_id, channel, show_code):
     if not re.fullmatch(r'[a-z0-9_]{1,25}', channel):
         raise AccountError('Enter the Twitch channel you own before signing in.')
     if not re.fullmatch(r'[A-Za-z0-9]{8,128}', client_id):
-        raise AccountError('Enter the Client ID of a registered public Twitch application.')
+        raise AccountError('This copy of Stream Chat is missing its Twitch registration. Install the latest release.')
     if store.load():
         raise AccountError('Disconnect the saved Twitch account before signing in again.')
     fields = {'client_id': client_id, 'scopes': ' '.join(SCOPES)}
     response = await web.post(f'{OAUTH}/device', data=fields)
     if response.status_code in (400, 401, 403):
-        raise AccountError('Twitch rejected this Client ID. Check that the application is registered as Public.')
+        raise AccountError('Twitch rejected the Stream Chat registration. Check for an app update or report the issue on GitHub.')
     response.raise_for_status()
     device = response.json()
     url = device['verification_uri']

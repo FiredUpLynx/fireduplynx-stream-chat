@@ -24,7 +24,7 @@ Gifts, gift subs, subscriptions, Bits and tips are pinned by default. In the cat
 
 ### Optional Twitch alerts with Streamlabs closed
 
-Public Twitch chat works with just a channel name. To receive follows, subscriptions, gift subs, resub messages, Bits cheers, and incoming raids directly from Twitch, connect your broadcaster account in **Gear → Channels**. For the exact registration fields, sign-in steps, and connection check, follow the [Twitch alerts setup guide](docs/twitch-alerts.md).
+Public Twitch chat works with just a channel name. To receive follows, subscriptions, gift subs, resub messages, Bits cheers, and incoming raids with Streamlabs closed, open **Gear → Channels**, enter your Twitch username, and click **Sign in to Twitch**. Approve access in your browser, then click **OK** in Stream Chat. [Twitch alerts setup guide](docs/twitch-alerts.md)
 
 The app saves channel names and display preferences on your PC. Twitch tokens use Windows Credential Manager. The panel, settings, sample preview and catch-up window request Windows capture exclusion. Check your recording preview with the capture method you plan to use.
 
