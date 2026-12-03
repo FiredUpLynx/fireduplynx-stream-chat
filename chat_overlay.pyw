@@ -1,14 +1,20 @@
 import ctypes
 import sys
-from collections import deque
 from ctypes import wintypes
+from itertools import islice
 from pathlib import Path
 
-from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSettings, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QIcon, QPainter, QPen, QPixmap, QTextLayout, QTextOption
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSettings, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QColor, QDesktopServices, QFont, QFontMetricsF, QIcon, QPainter, QPen, QPixmap, QTextLayout, QTextOption
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QToolButton, QWidget
 from chat_settings import ChatPreferences, ChatSettingsDialog
 from chat_runtime import FeedRunner
+from activity_panel import ActivityFeed
+from activity_widgets import ActivityInbox
+from chat_history import ChatHistory, GlobalHotkey, HistoryDialog
+from overlay_preview import OverlayPreview
+from twitch_activity import connected_account
+from viewer_counts import format_viewer_snapshot, merge_viewer_snapshot
 
 
 PLATFORMS = {'Twitch': '#ccafff', 'TikTok': '#78e3dd'}
@@ -61,27 +67,39 @@ def compact_state(status):
 
 class ChatPanel(QWidget):
     status_changed = pyqtSignal()
+    activity_changed = pyqtSignal()
+    position_chosen = pyqtSignal(int, int)
 
-    def __init__(self, preferences):
+    def __init__(self, preferences, preview=False):
         flags = (Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
-                 | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus
-                 | Qt.WindowType.WindowTransparentForInput)
+                 | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus)
+        if not preview:
+            flags |= Qt.WindowType.WindowTransparentForInput
         super().__init__(None, flags)
-        self.setWindowTitle('FiredUpLynx Stream Chat – Configurable')
+        self.preview = preview
+        self.drag_offset = None
+        self.setWindowTitle('Stream chat placement preview' if preview else 'FiredUpLynx Stream Chat – Configurable')
         self.header_icon = QIcon(str(Path(__file__).with_name('lynx-header.svg')))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not preview)
+        if preview:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.preferences = preferences
         self.channels = {}
         self.statuses = {}
         self.viewers = {}
-        self.messages = deque(maxlen=5)
-        self.activities = deque(maxlen=12)
+        self.history = ChatHistory()
+        self.activities = ActivityFeed()
+        self.activity_statuses = {}
         self.rows = []
         self.activity_rows = []
         self.apply_preferences(preferences)
+        self.history.changed.connect(self.reflow)
+        self.age_timer = QTimer(self, interval=15000)
+        self.age_timer.timeout.connect(self.reflow)
+        self.age_timer.start()
         QApplication.instance().primaryScreenChanged.connect(self.reflow)
         for screen in QApplication.screens():
             screen.availableGeometryChanged.connect(self.reflow)
@@ -98,75 +116,99 @@ class ChatPanel(QWidget):
         if (self.preferences.show_streamlabs and preferences.show_streamlabs
                 and self.channels.get('Twitch') == channels.get('Twitch')):
             retained_activity.add('Streamlabs')
-        else:
-            retained_activity.discard('Twitch')
-        self.messages = deque((row for row in self.messages if row[0] in retained), maxlen=self.messages.maxlen)
-        self.activities = deque((row for row in self.activities if row[0] in retained_activity),
-                                maxlen=self.activities.maxlen)
+        if 'Twitch' not in retained:
+            self.activity_statuses.pop('Twitch activity', None)
+        if 'Streamlabs' not in retained_activity:
+            self.activity_statuses.pop('Streamlabs', None)
+        self.activities.retain(retained_activity)
+        self.activities.set_pin_types(preferences.pin_types)
         self.statuses = {key: self.statuses[key] if key in retained else 'Connecting' for key in channels}
         self.viewers = {key: self.viewers[key] if key in retained else '—' for key in channels}
         self.channels = channels
         self.preferences = preferences
+        self.history.configure(channels)
+        self.activity_changed.emit()
         self.status_changed.emit()
         self.reflow()
 
     def set_status(self, platform, status):
+        if platform in ('Streamlabs', 'Twitch activity'):
+            self.activity_statuses[platform] = str(status)
+            self.status_changed.emit()
+            return
         if platform in self.channels:
             self.statuses[platform] = str(status)
             self.status_changed.emit()
             self.update()
 
-    def add_message(self, platform, username, text):
+    def add_message(self, platform, username, text, message_id='', user_id=''):
         if platform in self.channels and str(text).strip():
-            self.messages.append((platform, str(username).strip() or platform, str(text)))
-            self.reflow()
+            self.history.add_message(platform, username, text, message_id, user_id)
 
     def set_viewers(self, platform, count):
-        if platform in self.viewers and self.viewers[platform] != count:
-            self.viewers[platform] = count
-            self.update()
+        if platform in self.viewers:
+            self.viewers[platform] = merge_viewer_snapshot(self.viewers.get(platform), count)
+            self.reflow()
 
     def add_activity(self, platform, kind, summary):
-        if platform in ('Twitch', 'Streamlabs') and not self.preferences.show_streamlabs:
-            return
-        if (platform in self.channels or platform == 'Streamlabs') and summary.strip():
-            self.activities.append((platform, kind.strip() or 'Activity', summary.strip()[:600]))
+        if platform in self.channels or (platform == 'Streamlabs' and self.preferences.show_streamlabs):
+            self.activities.add(platform, kind, summary, pin_types=self.preferences.pin_types)
+            self.activity_changed.emit()
             if self.preferences.show_activity:
                 self.reflow()
 
+    def acknowledge(self, activity_id):
+        if self.activities.acknowledge(activity_id):
+            self.activity_changed.emit()
+            self.reflow()
+
     def reflow(self, *_):
-        area = QApplication.primaryScreen().availableGeometry()
+        placement = self.preferences.position
+        target = QPoint(self.preferences.custom_x, self.preferences.custom_y)
+        screen = QApplication.screenAt(target) if placement == 'Custom' else None
+        area = (screen or QApplication.primaryScreen()).availableGeometry()
         width = min(self.preferences.width, area.width() - 24)
         max_height = max(210, int(area.height() * .46))
         self.activity_rows = []
+        self.pin_count = 0
         activity_height = 0
         if self.channels and self.preferences.show_activity:
             activity_height = 30
-            for platform, kind, summary in reversed(self.activities):
-                layout, body_height = message_layout(summary, width - 39, self.preferences.text_size - 2, 2)
+            visible_types = self.preferences.activity_types
+            pinned = self.activities.pinned(visible_types)
+            self.pin_count = len(pinned)
+            for index, entry in enumerate(pinned[:3] + self.activities.recent(visible_types)[:3]):
+                layout, body_height = message_layout(entry.summary, width - 39, self.preferences.text_size - 2, 2)
                 row_height = 24 + int(body_height + .99)
                 if self.activity_rows and (len(self.activity_rows) >= 3 or
                                            activity_height + row_height > max_height * .43):
                     break
-                self.activity_rows.append((platform, kind, layout, row_height))
+                self.activity_rows.append((entry.platform, entry.kind, layout, row_height, index < len(pinned)))
                 activity_height += row_height
-            self.activity_rows.reverse()
         rows = []
-        self.content_top = 76 if self.preferences.show_viewers else 53
+        self.viewer_labels = []
+        metrics = QFontMetricsF(font(13, QFont.Weight.DemiBold))
+        for platform, snapshot in self.viewers.items():
+            count, stale = format_viewer_snapshot(snapshot)
+            self.viewer_labels.append((platform, f'{platform}  {count}', stale))
+        column = (width - 86) / max(1, len(self.viewer_labels))
+        self.stack_viewers = any(metrics.horizontalAdvance(label) > column - 4
+                                 for _, label, _ in self.viewer_labels)
+        viewer_lines = len(self.viewer_labels) if self.stack_viewers else 1
+        self.content_top = 76 + (viewer_lines - 1) * 18 if self.preferences.show_viewers else 53
         if not self.channels:
             self.content_top = 32
         height = self.content_top + 8
-        for platform, username, body in reversed(self.messages):
-            layout, body_height = message_layout(body, width - 39, self.preferences.text_size)
+        for entry in islice(reversed(self.history.entries), 5):
+            layout, body_height = message_layout(entry.text, width - 39, self.preferences.text_size)
             row_height = 31 + int(body_height + .99)
             if rows and height + row_height + activity_height > max_height:
                 break
-            rows.append((platform, username, layout, row_height))
+            rows.append((entry.platform, entry.username, layout, row_height, entry.mention))
             height += row_height
         self.rows = rows[::-1]
         self.setFixedSize(width, height + (0 if rows else 32) + activity_height)
         margin = min(25, area.width() // 50)
-        placement = self.preferences.position
         x = area.left() + margin if placement.endswith('left') else area.right() - width - margin + 1
         if placement.startswith('Upper'):
             y = area.top() + margin
@@ -174,8 +216,36 @@ class ChatPanel(QWidget):
             y = area.bottom() - self.height() - margin + 1
         else:
             y = area.center().y() - self.height() // 2
-        self.move(x, y)
+        if placement == 'Custom':
+            x = max(area.left(), min(target.x(), area.right() - width + 1))
+            y = max(area.top(), min(target.y(), area.bottom() - self.height() + 1))
+        if self.drag_offset is None:
+            self.move(x, y)
         self.update()
+
+    def mousePressEvent(self, event):
+        if self.preview and event.button() == Qt.MouseButton.LeftButton:
+            self.drag_offset = event.globalPosition().toPoint() - self.pos()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.drag_offset is not None:
+            self.move(event.globalPosition().toPoint() - self.drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self.drag_offset is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.drag_offset = None
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.position_chosen.emit(self.x(), self.y())
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def paintEvent(self, _event):
         p = QPainter(self)
@@ -190,7 +260,7 @@ class ChatPanel(QWidget):
         if not self.header_icon.isNull():
             self.header_icon.paint(p, QRect(13, 5, 23, 23))
             title_x = 42
-        p.drawText(QPointF(title_x, 24), 'Stream chat')
+        p.drawText(QPointF(title_x, 24), 'Preview · drag to position' if self.preview else 'Stream chat')
         x = 16
         p.setFont(font(12))
         metrics = QFontMetricsF(p.font())
@@ -214,14 +284,14 @@ class ChatPanel(QWidget):
             p.setFont(font(13))
             p.drawText(QPointF(15, 66), 'Viewers')
             left = 74
-            column_width = (self.width() - left - 12) / len(self.viewers)
+            column_width = (self.width() - left - 12) / (1 if self.stack_viewers else len(self.viewer_labels))
             p.setFont(font(13, QFont.Weight.DemiBold))
             metrics = QFontMetricsF(p.font())
-            for platform, count in self.viewers.items():
-                p.setPen(QColor(PLATFORMS[platform]))
-                label = metrics.elidedText(f'{platform}  {count}', Qt.TextElideMode.ElideRight, column_width - 4)
-                p.drawText(QPointF(left, 66), label)
-                left += column_width
+            for index, (platform, label, stale) in enumerate(self.viewer_labels):
+                p.setPen(QColor('#a5aab4' if stale else PLATFORMS[platform]))
+                y = 66 + index * 18 if self.stack_viewers else 66
+                x = left if self.stack_viewers else left + index * column_width
+                p.drawText(QPointF(x, y), metrics.elidedText(label, Qt.TextElideMode.ElideRight, column_width))
         y = self.content_top
         if not self.rows:
             p.setPen(QColor('#bfc5cd'))
@@ -229,7 +299,7 @@ class ChatPanel(QWidget):
             hint = 'Waiting for messages…' if self.channels else 'Click the gear to choose your channels.'
             p.drawText(QPointF(15, y + 20), hint)
             y += 32
-        for platform, username, body, height in self.rows:
+        for platform, username, body, height, mention in self.rows:
             p.setPen(QColor(245, 245, 245, 25))
             p.drawLine(15, y, self.width() - 15, y)
             p.setFont(font(12, QFont.Weight.DemiBold))
@@ -240,7 +310,7 @@ class ChatPanel(QWidget):
             p.setPen(QColor('#f5f3f3'))
             name = QFontMetricsF(p.font()).elidedText(username, Qt.TextElideMode.ElideRight, self.width() - left - 16)
             p.drawText(QPointF(left, y + 18), name)
-            p.setPen(QColor('#f0eff1'))
+            p.setPen(QColor('#ffdc95' if mention else '#f0eff1'))
             body.draw(p, QPointF(16, y + 23))
             y += height
         if self.channels and self.preferences.show_activity:
@@ -248,16 +318,16 @@ class ChatPanel(QWidget):
             p.drawLine(15, y + 2, self.width() - 15, y + 2)
             p.setFont(font(14, QFont.Weight.DemiBold))
             p.setPen(QColor('#f5f3f3'))
-            p.drawText(QPointF(15, y + 23), 'Recent activity')
+            p.drawText(QPointF(15, y + 23), f'Activity · {self.pin_count} pinned' if self.pin_count else 'Recent activity')
             if not self.activity_rows:
                 p.setFont(font(12))
                 p.setPen(QColor('#bfc5cd'))
                 p.drawText(QPointF(119, y + 23), 'Waiting for events…')
             y += 30
-            for platform, kind, summary, height in self.activity_rows:
+            for platform, kind, summary, height, pinned in self.activity_rows:
                 p.setFont(font(12, QFont.Weight.DemiBold))
                 p.setPen(QColor(ACTIVITY_COLORS[platform]))
-                label = f'{platform}  ·  {kind.replace("_", " ")}'
+                label = f'{platform}  ·  {kind.replace("_", " ")}' + ('  ·  Pinned' if pinned else '')
                 p.drawText(QPointF(16, y + 13), QFontMetricsF(p.font()).elidedText(
                     label, Qt.TextElideMode.ElideRight, self.width() - 32))
                 p.setPen(QColor('#f0eff1'))
@@ -370,7 +440,8 @@ def main():
     panel = ChatPanel(prefs)
     feeds = FeedRunner()
     handlers = {'status': panel.set_status, 'message': panel.add_message,
-                'activity': panel.add_activity, 'viewers': panel.set_viewers}
+                'activity': panel.add_activity, 'viewers': panel.set_viewers,
+                'moderate': panel.history.moderate}
 
     def dispatch(generation, kind, args):
         if generation == feeds.generation:
@@ -384,19 +455,72 @@ def main():
     menu = QMenu()
 
     dialog = None
+    preview = None
+    inbox = ActivityInbox(panel)
+    history = HistoryDialog(panel.history, extra_widget=inbox)
+    history.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+    history_protected = exclude_from_capture(history)
+    shortcut = GlobalHotkey()
+
+    def toggle_history():
+        if history.isVisible() and history.isActiveWindow():
+            history.close()
+        else:
+            history.open_history()
+
+    shortcut.activated.connect(toggle_history)
+    shortcut.set_shortcut(prefs.history_hotkey)
+
+    def check_shortcut(value):
+        return '' if shortcut.set_shortcut(value) else shortcut.last_error
+
+    def connection_details():
+        if dialog is not None:
+            details = [f'{name}: {state}' for name, state in panel.activity_statuses.items()]
+            dialog.feed_state.setText('\n'.join(details))
+
+    def auth_event(kind, value):
+        if dialog is None:
+            return
+        if kind == 'code':
+            url = QUrl(value['url'])
+            code = value['code']
+            if url.scheme() == 'https' and url.host() in ('www.twitch.tv', 'twitch.tv'):
+                QDesktopServices.openUrl(url)
+            dialog.auth_status.setText(f'Enter {code} at twitch.tv/activate, then approve access.')
+        else:
+            dialog.set_account(connected_account())
+            if kind == 'error':
+                dialog.show_auth_error(str(value))
+
+    feeds.auth_event.connect(auth_event, Qt.ConnectionType.QueuedConnection)
 
     def open_settings():
-        nonlocal dialog
+        nonlocal dialog, preview
         if dialog is not None:
             dialog.raise_()
             dialog.activateWindow()
             return
-        dialog = ChatSettingsDialog(panel.preferences)
+        dialog = ChatSettingsDialog(panel.preferences, validate_hotkey=check_shortcut)
         dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
         exclude_from_capture(dialog)
+        preview = OverlayPreview(dialog, panel, ChatPanel, configure_native_window)
+        dialog.catch_up_requested.connect(history.open_history)
+        dialog.sign_in_requested.connect(feeds.sign_in_twitch)
+        dialog.sign_out_requested.connect(feeds.disconnect_twitch)
+        dialog.cancel_sign_in.connect(feeds.cancel_twitch_sign_in)
+        dialog.set_account(connected_account())
+        connection_details()
+        if shortcut.last_error:
+            dialog.channel_error.setText(shortcut.last_error)
+            dialog.channel_error.show()
 
         def finish(result):
-            nonlocal dialog
+            nonlocal dialog, preview
+            preview.close()
+            preview = None
+            if dialog.auth_pending:
+                feeds.cancel_twitch_sign_in()
             if result == ChatSettingsDialog.DialogCode.Accepted:
                 values = dialog.preferences()
                 values.save(settings)
@@ -412,6 +536,7 @@ def main():
 
     gear.clicked.connect(open_settings)
     menu.addAction('Chat settings…', open_settings)
+    menu.addAction('Catch up on chat and activity…', toggle_history)
     toggle = menu.addAction('Hide chat')
 
     def toggle_panel():
@@ -425,12 +550,15 @@ def main():
     tray.activated.connect(lambda reason: toggle_panel() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
 
     def update_tooltip():
-        details = [f'{key}: {value[:44]}' for key, value in panel.statuses.items()]
-        if not (protected and gear.protected):
+        details = [f'{key}: {value[:44]}' for key, value in (panel.statuses | panel.activity_statuses).items()]
+        if shortcut.last_error:
+            details.append(shortcut.last_error)
+        if not (protected and gear.protected and history_protected):
             details.append('Capture exclusion unavailable')
         tray.setToolTip('\n'.join(['FiredUpLynx Stream Chat – Configurable', *details]))
 
     panel.status_changed.connect(update_tooltip)
+    panel.status_changed.connect(connection_details)
     update_tooltip()
     tray.show()
     panel.show()
@@ -439,8 +567,12 @@ def main():
     try:
         return app.exec()
     finally:
+        shortcut.close()
         feeds.close()
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--check-build']:
+        from packaging_check import run
+        raise SystemExit(run(ChatPanel))
     raise SystemExit(main())

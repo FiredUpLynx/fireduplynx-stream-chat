@@ -31,7 +31,7 @@ def twitch_line(line):
     return tags, prefix, command, args
 
 
-async def read_twitch(channel, status, message):
+async def read_twitch(channel, status, message, moderate=None):
     guest = f"justinfan{random.randrange(10000000, 99999999)}"
     writer = None
     try:
@@ -65,7 +65,22 @@ async def read_twitch(channel, status, message):
                 if room.lower() == "#" + channel and body:
                     if body.startswith("\x01ACTION ") and body.endswith("\x01"):
                         body = body[8:-1]
-                    message("Twitch", tags.get("display-name") or prefix.partition("!")[0], body)
+                    author = tags.get("display-name") or prefix.partition("!")[0]
+                    if moderate:
+                        message("Twitch", author, body, tags.get("id", ""), tags.get("user-id", ""))
+                    else:
+                        message("Twitch", author, body)
+            elif moderate and command in ("CLEARMSG", "CLEARCHAT"):
+                room, _, target_name = args.partition(" :")
+                if room.lower() != "#" + channel:
+                    continue
+                if command == "CLEARMSG" and tags.get("target-msg-id"):
+                    moderate("Twitch", "message", tags["target-msg-id"])
+                elif command == "CLEARCHAT":
+                    if tags.get("target-user-id"):
+                        moderate("Twitch", "user", tags["target-user-id"])
+                    elif not target_name:
+                        moderate("Twitch", "clear", "")
             elif command in ("RECONNECT", "ERROR"):
                 return
     finally:
@@ -77,11 +92,11 @@ async def read_twitch(channel, status, message):
                 pass
 
 
-async def twitch_loop(channel, status, message):
+async def twitch_loop(channel, status, message, moderate=None):
     while True:
         try:
             status("Twitch", "Connecting")
-            await read_twitch(channel, status, message)
+            await read_twitch(channel, status, message, moderate)
         except (OSError, TimeoutError, ConnectionError):
             pass
         status("Twitch", "Reconnecting")
@@ -207,12 +222,26 @@ async def tiktok_loop(channel, status, message, activity=None):
 
 
 async def collect_feeds(twitch_name, tiktok_name, on_status, on_message, on_activity=None,
-                        on_viewers=None, *, local_activity=False):
+                        on_viewers=None, *, local_activity=False, on_moderate=None, account_store=None):
     """Run only enabled feeds. Cancelling this coroutine also closes their connections."""
     from viewer_counts import tiktok_viewers, twitch_viewers
 
     twitch_channel = (twitch_name or "").strip().lstrip("@").lower()
     tiktok_channel = (tiktok_name or "").strip().lstrip("@").lower()
+    direct = False
+    from twitch_activity import ActivityRouter
+    router = ActivityRouter(on_activity)
+    if twitch_channel and on_activity and account_store:
+        from twitch_activity import AccountError
+        try:
+            account = account_store.load()
+            direct = bool(account and account.login == twitch_channel)
+            if account and not direct:
+                on_status("Twitch activity", "Signed in as @" + account.login + " · different channel")
+            elif not account:
+                on_status("Twitch activity", "Not signed in")
+        except AccountError as error:
+            on_status("Twitch activity", str(error))
 
     async def supervise(operation, *args, on_failure):
         while True:
@@ -225,11 +254,16 @@ async def collect_feeds(twitch_name, tiktok_name, on_status, on_message, on_acti
     async with asyncio.TaskGroup() as group:
         if twitch_channel:
             group.create_task(supervise(
-                twitch_loop, twitch_channel, on_status, on_message,
+                twitch_loop, twitch_channel, on_status, on_message, on_moderate,
                 on_failure=lambda: on_status("Twitch", "Connection unavailable · retrying")))
             if on_viewers:
                 group.create_task(supervise(twitch_viewers, twitch_channel, on_viewers,
                                             on_failure=lambda: on_viewers("Twitch", "—")))
+            if direct:
+                from twitch_activity import twitch_activity_loop
+                group.create_task(supervise(twitch_activity_loop, twitch_channel, on_status, router.direct,
+                                            account_store, router.set_topics,
+                                            on_failure=lambda: on_status("Twitch activity", "Disconnected · retrying")))
         if tiktok_channel:
             group.create_task(supervise(
                 tiktok_loop, tiktok_channel, on_status, on_message, on_activity,
@@ -242,8 +276,8 @@ async def collect_feeds(twitch_name, tiktok_name, on_status, on_message, on_acti
 
             def local_event(platform, kind, summary):
                 if platform == "Streamlabs" or (platform == "Twitch" and twitch_channel):
-                    on_activity(platform, kind, summary)
+                    router.local(platform, kind, summary)
 
             group.create_task(supervise(
-                streamlabs_loop, local_event,
+                streamlabs_loop, local_event, on_status,
                 on_failure=lambda: on_status("Streamlabs", "Connection unavailable · retrying")))

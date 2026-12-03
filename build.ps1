@@ -29,10 +29,14 @@ try {
 
     $logo = Join-Path $PSScriptRoot 'lynx-header.svg'
     $entry = Join-Path $PSScriptRoot 'chat_overlay.pyw'
+    $versionFile = Join-Path $buildDir 'windows-version.txt'
+    $version = & $python -B 'chat_version.py' $versionFile
+    if ($LASTEXITCODE -ne 0) { throw 'Could not generate the Windows version resource.' }
     $argsForBuild = @(
         '--noconfirm', '--onefile', '--windowed',
         '--name', $binaryName,
         '--icon', (Join-Path $PSScriptRoot 'chat.ico'),
+        '--version-file', $versionFile,
         '--add-data', "${logo};.",
         '--workpath', (Join-Path $buildDir 'pyinstaller'),
         '--specpath', (Join-Path $buildDir 'spec'),
@@ -46,7 +50,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller could not build the Windows executable.' }
     $binary = Join-Path $distDir "$binaryName.exe"
     if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'The executable is missing.' }
-    Write-Host "Built $binary"
+    $properties = [Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
+    if ($properties.ProductVersion -ne $version -or $properties.FileVersion -ne "$version.0") {
+        throw 'The packaged version does not match chat_version.py.'
+    }
+    $check = Start-Process -FilePath $binary -ArgumentList '--check-build' -WindowStyle Hidden -Wait -PassThru
+    if ($check.ExitCode -ne 0) { throw "Packaged offline check failed ($($check.ExitCode))." }
+    Write-Host "Built and verified $binary ($version)"
 } finally {
     Pop-Location
 }

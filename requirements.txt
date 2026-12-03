@@ -1,3 +1,4 @@
 PyQt6==6.12.1
 httpx==0.28.1
 TikTokLive==7.0.1
+websockets==17.4

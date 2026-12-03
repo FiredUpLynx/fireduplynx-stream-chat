@@ -1,10 +1,51 @@
 """Read public audience snapshots independently of the two chat connections."""
 
 import asyncio
+import time
+from dataclasses import dataclass, replace
 
 import httpx
 from TikTokLive import TikTokLiveClient
 from TikTokLive.client.web.routes.fetch_room_id_api import FetchRoomIdAPIRoute
+
+
+@dataclass(frozen=True, slots=True)
+class ViewerSnapshot:
+    value: str = "—"
+    updated_at: float | None = None  # Monotonic time of last successful lookup.
+    stale: bool = False
+
+
+def merge_viewer_snapshot(previous, incoming, *, now=None):
+    """Keep the last confirmed result through errors, including feed restarts."""
+    if not isinstance(previous, ViewerSnapshot):
+        previous = ViewerSnapshot()
+    if isinstance(incoming, ViewerSnapshot):
+        if incoming.updated_at is not None:
+            return incoming
+    elif incoming is not None and str(incoming) not in ("", "—"):
+        return ViewerSnapshot(str(incoming), time.monotonic() if now is None else now)
+    return replace(previous, stale=True)
+
+
+def format_viewer_snapshot(snapshot, *, now=None):
+    """Short label for the two-column panel, plus whether to use its muted color."""
+    if not isinstance(snapshot, ViewerSnapshot):
+        snapshot = merge_viewer_snapshot(None, snapshot, now=now)
+    if snapshot.updated_at is None:
+        return "—", True
+    seconds = max(0, int((time.monotonic() if now is None else now) - snapshot.updated_at))
+    if not snapshot.stale and seconds < 90:
+        return snapshot.value, False
+    if seconds < 60:
+        age = f"{seconds}s"
+    elif seconds < 3600:
+        age = f"{seconds // 60}m"
+    elif seconds < 86400:
+        age = f"{seconds // 3600}h"
+    else:
+        age = f"{seconds // 86400}d"
+    return f"{snapshot.value} · {age} ago", True
 
 
 def format_count(value):
@@ -34,6 +75,7 @@ async def tiktok_count(web, channel):
 
 
 async def poll_count(platform, fetch, web, channel, publish):
+    last = ViewerSnapshot()
     while True:
         delay = 45
         try:
@@ -45,7 +87,8 @@ async def poll_count(platform, fetch, web, channel, publish):
                 retry = error.response.headers.get("Retry-After", "")
                 if retry.isascii() and retry.isdigit():
                     delay = max(delay, int(retry))
-        publish(platform, count)
+        last = merge_viewer_snapshot(last, count)
+        publish(platform, last)
         await asyncio.sleep(delay)
 
 

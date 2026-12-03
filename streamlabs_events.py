@@ -123,14 +123,19 @@ class RecentActivity:
         self.initialized = True
 
 
-async def streamlabs_loop(on_activity):
+async def streamlabs_loop(on_activity, on_status=None):
     activity = RecentActivity()
+    previous = None
     while True:
         try:
             events = await asyncio.wait_for(read_recent_events(), 5)
             activity.update(events, on_activity)
+            current = "Connected"
+            delay = 2
         except (OSError, TimeoutError, ValueError, AttributeError):
-            # The desktop app can close and reopen independently of this panel.
-            await asyncio.sleep(6)
-            continue
-        await asyncio.sleep(2)
+            current = "Desktop unavailable · retrying"
+            delay = 6
+        if on_status and current != previous:
+            on_status("Streamlabs", current)
+        previous = current
+        await asyncio.sleep(delay)
