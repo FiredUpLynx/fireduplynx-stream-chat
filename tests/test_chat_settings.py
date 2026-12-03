@@ -26,12 +26,14 @@ class SettingsTests(unittest.TestCase):
                 settings.setValue(key, value)
             before = ChatPreferences.load(settings)
             self.assertEqual((before.twitch_channel, before.show_tiktok, before.width), ('Example', False, 475))
+            self.assertTrue(before.show_header_icon)
             self.assertEqual(before.activity_types, frozenset(ACTIVITY_FILTERS))
             self.assertEqual(before.pin_types, PINNABLE)
             changed = replace(before, position='Custom', custom_x=-960, custom_y=100,
                               activity_types=frozenset(), pin_types=frozenset(),
-                              history_hotkey='', twitch_client_id='exampleclient')
+                              history_hotkey='', twitch_client_id='exampleclient', show_header_icon=False)
             changed.save(settings)
+            self.assertFalse(settings.value('showHeaderIcon', type=bool))
             self.assertEqual(ChatPreferences.load(QSettings(file, QSettings.Format.IniFormat)), changed)
 
     def test_shortcut_conflict_keeps_dialog_open(self):

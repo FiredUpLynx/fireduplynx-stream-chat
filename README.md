@@ -7,7 +7,7 @@ A click-through Windows overlay for streamers who want to read Twitch and TikTok
 1. [Download the standalone Windows x64 app](https://github.com/FiredUpLynx/fireduplynx-stream-chat/releases/latest/download/FiredUpLynx-Stream-Chat-Windows-x64.exe) and double-click it. Python is included. The [release page](https://github.com/FiredUpLynx/fireduplynx-stream-chat/releases/latest) lists the checksum and third-party notices.
 2. Click the **gear** in the overlay, enter your Twitch username, TikTok username, or both, and click **OK**. You can return to the gear during a stream to change channels. The overlay reconnects and remembers your choices on that Windows account.
 
-3. Open **Layout → Preview with sample chat** to try the panel before going live. Drag the sample panel around your game HUD and adjust text size, width, or opacity. **OK** saves your placement. **Cancel** restores your previous layout. Real chat continues collecting while you preview.
+3. Open **Layout → Preview with sample chat** to try the panel before going live. Drag the sample panel around your game HUD and adjust text size, width, or opacity. Toggle **Lynx Icon** to show or hide the lynx beside “Stream chat.” **OK** saves your layout. **Cancel** restores your previous layout. Real chat continues collecting while you preview.
 
 ## Catch up during a game
 

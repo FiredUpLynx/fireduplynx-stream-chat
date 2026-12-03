@@ -1,6 +1,6 @@
 """Shared display version and Windows executable metadata."""
 
-VERSION = '1.1.0'
+VERSION = '1.1.1'
 
 
 def write_windows_resource(path):

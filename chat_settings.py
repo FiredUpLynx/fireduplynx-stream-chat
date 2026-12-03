@@ -71,6 +71,7 @@ class ChatPreferences:
     activity_types: frozenset = frozenset(ACTIVITY_FILTERS)
     pin_types: frozenset = PINNABLE
     twitch_client_id: str = ''
+    show_header_icon: bool = True
 
     def has_channels(self):
         selected = [(platform, name) for enabled, platform, name in (
@@ -91,6 +92,7 @@ class ChatPreferences:
             opacity=_number(settings, 'backgroundOpacity', defaults.opacity, OPACITY_RANGE),
             position=position if position in POSITIONS else defaults.position,
             show_viewers=_checked(settings, 'showViewers', defaults.show_viewers),
+            show_header_icon=_checked(settings, 'showHeaderIcon', defaults.show_header_icon),
             show_activity=_checked(settings, 'showActivity', defaults.show_activity),
             show_twitch=_checked(settings, 'showTwitch', defaults.show_twitch),
             show_tiktok=_checked(settings, 'showTikTok', defaults.show_tiktok),
@@ -111,6 +113,7 @@ class ChatPreferences:
         settings.setValue('backgroundOpacity', self.opacity)
         settings.setValue('position', self.position)
         settings.setValue('showViewers', self.show_viewers)
+        settings.setValue('showHeaderIcon', self.show_header_icon)
         settings.setValue('showActivity', self.show_activity)
         settings.setValue('showTwitch', self.show_twitch)
         settings.setValue('showTikTok', self.show_tiktok)
@@ -208,6 +211,8 @@ class ChatSettingsDialog(QDialog):
         form.addRow('&Position', self.position_box)
         self.viewers_box = QCheckBox('Show viewer counts')
         form.addRow(self.viewers_box)
+        self.header_icon_box = QCheckBox('Lynx Icon')
+        form.addRow(self.header_icon_box)
         self.hotkey = QKeySequenceEdit()
         self.hotkey.setMaximumSequenceLength(1)
         self.hotkey.setClearButtonEnabled(True)
@@ -262,7 +267,8 @@ class ChatSettingsDialog(QDialog):
         for control in (self.width_box, self.text_box, self.opacity_box):
             control.valueChanged.connect(self.appearance_changed.emit)
         self.position_box.currentTextChanged.connect(self.appearance_changed.emit)
-        for control in (self.viewers_box, self.activity_box, *self.visible_checks.values(), *self.pin_checks.values()):
+        for control in (self.viewers_box, self.header_icon_box, self.activity_box,
+                        *self.visible_checks.values(), *self.pin_checks.values()):
             control.toggled.connect(self.appearance_changed.emit)
         for control in (self.twitch_name, self.tiktok_name):
             control.textChanged.connect(self.appearance_changed.emit)
@@ -315,6 +321,7 @@ class ChatSettingsDialog(QDialog):
         self.opacity_box.setValue(prefs.opacity)
         self.position_box.setCurrentText(prefs.position)
         self.viewers_box.setChecked(prefs.show_viewers)
+        self.header_icon_box.setChecked(prefs.show_header_icon)
         self.activity_box.setChecked(prefs.show_activity)
         self.custom_x, self.custom_y = prefs.custom_x, prefs.custom_y
         self.hotkey.setKeySequence(QKeySequence(prefs.history_hotkey))
@@ -374,6 +381,7 @@ class ChatSettingsDialog(QDialog):
             opacity=self.opacity_box.value(),
             position=self.position_box.currentText(),
             show_viewers=self.viewers_box.isChecked(),
+            show_header_icon=self.header_icon_box.isChecked(),
             show_activity=self.activity_box.isChecked(),
             show_twitch=self.twitch_box.isChecked() and bool(_handle(self.twitch_name.text())),
             show_tiktok=self.tiktok_box.isChecked() and bool(_handle(self.tiktok_name.text())),

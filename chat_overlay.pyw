@@ -257,7 +257,7 @@ class ChatPanel(QWidget):
         p.setPen(QColor('#faf7f3'))
         p.setFont(font(17, QFont.Weight.DemiBold))
         title_x = 15
-        if not self.header_icon.isNull():
+        if self.preferences.show_header_icon and not self.header_icon.isNull():
             self.header_icon.paint(p, QRect(13, 5, 23, 23))
             title_x = 42
         p.drawText(QPointF(title_x, 24), 'Preview · drag to position' if self.preview else 'Stream chat')

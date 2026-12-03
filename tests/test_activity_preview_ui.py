@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QRect, Qt
 from PyQt6.QtWidgets import QApplication
 
 from activity_widgets import ActivityInbox
@@ -78,6 +78,30 @@ class PreviewTests(unittest.TestCase):
         self.assertFalse(self.preview.sample.history.entries)
         self.preview.toggle()
         self.assertFalse(self.live.isVisible())
+
+    def test_header_icon_preview_cancel_and_live_placement(self):
+        def left_header_pixels(panel):
+            # The same space holds the coral icon when enabled and the title when hidden.
+            image = panel.grab(QRect(13, 5, 25, 23)).toImage()
+            colors = [image.pixelColor(x, y) for y in range(image.height()) for x in range(image.width())]
+            coral = any(c.red() > 180 and c.red() > c.green() + 60 for c in colors)
+            title = any(min(c.red(), c.green(), c.blue()) > 175 for c in colors)
+            return coral, title
+
+        checkbox = self.dialog.header_icon_box
+        self.assertEqual(checkbox.text(), 'Lynx Icon')
+        self.assertTrue(checkbox.isChecked())
+        self.assertEqual(left_header_pixels(self.live), (True, False))
+        self.dialog.preview_button.click()
+        self.assertEqual(left_header_pixels(self.preview.sample), (True, False))
+        checkbox.click()
+        self.assertEqual(left_header_pixels(self.preview.sample), (False, True))
+        chosen = self.dialog.preferences()
+        self.assertFalse(chosen.show_header_icon)
+        self.dialog.reject()
+        self.assertEqual(left_header_pixels(self.live), (True, False))
+        self.live.apply_preferences(replace(self.live.preferences, show_header_icon=chosen.show_header_icon))
+        self.assertEqual(left_header_pixels(self.live), (False, True))
 
     def test_inbox_acknowledges_selection_and_keeps_filters(self):
         self.live.add_activity('Twitch', 'Bits', 'First cheer')
