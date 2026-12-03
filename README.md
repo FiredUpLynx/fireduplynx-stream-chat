@@ -4,10 +4,8 @@ A click-through Windows overlay for streamers who want to read Twitch and TikTok
 
 ## Start on Windows
 
-1. Install 64-bit Python 3.12 with the Windows Python launcher. [Python for Windows](https://www.python.org/downloads/windows/)
-2. Download this repository using **Code → Download ZIP**, then extract it to a folder you can write to.
-3. Double-click **Start Chat.cmd**. The first launch installs the Python dependencies in that folder and needs an internet connection.
-4. Click the **gear** in the overlay, enter your Twitch username, TikTok username, or both, and click **OK**. You can return to the gear during a stream to change channels. The overlay reconnects and remembers your choices on that Windows account.
+1. [Download the standalone Windows x64 app](https://github.com/FiredUpLynx/fireduplynx-stream-chat/releases/latest/download/FiredUpLynx-Stream-Chat-Windows-x64.exe) and double-click it. Python is included. The [release page](https://github.com/FiredUpLynx/fireduplynx-stream-chat/releases/latest) lists the checksum and third-party notices.
+2. Click the **gear** in the overlay, enter your Twitch username, TikTok username, or both, and click **OK**. You can return to the gear during a stream to change channels. The overlay reconnects and remembers your choices on that Windows account.
 
 You can adjust text size, panel width, background opacity, position, viewer counts and recent activity. The tray icon lets you hide, show or quit the overlay.
 
@@ -22,7 +20,7 @@ The overlay keeps recent messages in memory. It saves your chosen channel names 
 
 ## Run or build from source
 
-From the project folder in PowerShell:
+Install 64-bit [Python 3.12 for Windows](https://www.python.org/downloads/windows/) and extract the source ZIP. Double-click **Start Chat.cmd** to set up its Python environment, or run these commands in PowerShell from the project folder:
 
 ```powershell
 py -3.12 -m venv .venv
