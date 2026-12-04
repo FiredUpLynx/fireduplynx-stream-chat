@@ -40,6 +40,10 @@ Open **Gear → Updates → Check for updates** to see your installed version, t
 
 ## Chat, viewers and activity
 
+**v1.4.0 preview (unreleased).** In this sample chat, Nova’s Twitch VIP and subscriber badges appear beside their name. Ember’s TikTok moderator badge appears beside theirs.
+
+![Stream Chat preview showing VIP and Sub beside Nova on Twitch and Mod beside Ember on TikTok](docs/images/chatter-titles.png)
+
 - **Twitch** reads public chat over an anonymous TLS connection to Twitch IRC. Viewer counts come from the IVR public Twitch API.
 - **TikTok** uses TikTokLive to receive comments and activity from a public LIVE room and checks the selected channel's public room information for its viewer count.
 - Viewer counts normally refresh every 45 seconds. If an update fails, the panel dims the previous count and shows its age. A dash means there is no confirmed reading yet. A confirmed zero or **Offline** replaces the previous reading.
